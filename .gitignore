@@ -1,0 +1,16 @@
+# 个人存档备份与校验清单（仅保留通用备份/复原脚本）
+backup/save-*/
+backup/pre-restore-*/
+backup/*.zip
+backup/*.csv
+backup/ORIGINAL.txt
+
+# 本地内部交接文档（含个人环境路径与 SteamID）
+HANDOFF-交接说明.md
+
+# 运行时类型缓存与 Python 字节码
+cache/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.log
