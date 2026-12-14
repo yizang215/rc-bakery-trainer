@@ -19,11 +19,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
-from cheats import Trainer                                   # noqa: E402
+from cheats import Trainer, Unit                               # noqa: E402
 from engine import (I_ITEMID, I_NUM, I_ROWDATA, TRI_MAXCARRY, TRI_TYPE,  # noqa: E402
                     PM_ITEM_MAX, PM_SAVEDATA, SD_INHERIT,
                     INHERIT_TALENTPOINT, PM_DIC_CHAR, CH_COST_GENE, CH_UNITID,
-                    classes_look_complete, MIN_CLASSES, REQUIRED_CLASSES)
+                    U_DEF, classes_look_complete, MIN_CLASSES, REQUIRED_CLASSES)
 
 MGR_STATIC_OFF = 0xB8      # Il2CppClass -> static_fields（与 cheats.MGR_STATIC_OFF 一致）
 
@@ -270,6 +270,46 @@ def main():
     ok &= check("够多但缺关键类被拒", classes_look_complete(full)[0] is False)
     ok &= check("完整表通过",
                 classes_look_complete({**full, **{k: 0 for k in REQUIRED_CLASSES}})[0] is True)
+
+    print("6) 免伤还原（含重启修改器/读档带入残留 99999 的情况）")
+    # 场景 A：进场已带 99999/99999（表原值 0/60），remember={}（模拟重开修改器或读档）
+    u_res = Unit()
+    u_res.ub, u_res.ud, u_res.group = 0x900000, 0x901000, Trainer.PLAYER_GROUP
+    put_u64(g, u_res.ub + 0x168, 0x902000)
+    put_i32(g, 0x902000 + tr.TB_DEF, 0)
+    put_i32(g, 0x902000 + tr.TB_ARMOR, 60)
+    put_i32(g, u_res.ud + U_DEF, tr.IMMUNE_DEF)
+    put_i32(g, u_res.ud + tr.U_ARMOR, tr.IMMUNE_DEF)
+    rem = {}
+    w_res, _ = tr.apply_immune_stats([u_res], rem, on=True)
+    ok &= check("自带 99999 时 remember 不误记 99999（查表记 0/60）",
+                w_res == 0 and rem.get(u_res.ud) == (0, 60), f"(rem={rem})")
+    rst_res = tr.restore_stats_from_table(units=[u_res], remember={})
+    ok &= check("即使未在本局写过也能还原残留 99999 -> 0/60",
+                rst_res == 1 and g.read_i32(u_res.ud + U_DEF) == 0
+                and g.read_i32(u_res.ud + tr.U_ARMOR) == 60, f"(rst={rst_res})")
+
+    # 场景 B：正常单位 Def=10, Armor=42（表里写 0/0），开启免伤再关闭优先按 remember 还原
+    u_norm = Unit()
+    u_norm.ub, u_norm.ud, u_norm.group = 0x910000, 0x911000, Trainer.PLAYER_GROUP
+    put_u64(g, u_norm.ub + 0x168, 0x912000)
+    put_i32(g, 0x912000 + tr.TB_DEF, 0)
+    put_i32(g, 0x912000 + tr.TB_ARMOR, 0)
+    put_i32(g, u_norm.ud + U_DEF, 10)
+    put_i32(g, u_norm.ud + tr.U_ARMOR, 42)
+    rem2 = {}
+    w1, _ = tr.apply_immune_stats([u_norm], rem2, on=True)
+    w2, _ = tr.apply_immune_stats([u_norm], rem2, on=True)
+    ok &= check("正常单位开启免伤写一次，第二轮不重复写",
+                w1 == 2 and w2 == 0
+                and g.read_i32(u_norm.ud + U_DEF) == tr.IMMUNE_DEF
+                and g.read_i32(u_norm.ud + tr.U_ARMOR) == tr.IMMUNE_DEF)
+    rst1 = tr.restore_stats_from_table(units=[u_norm], remember=rem2)
+    rst2 = tr.restore_stats_from_table(units=[u_norm], remember=rem2)
+    ok &= check("关闭免伤优先按 remember 精确还原 10/42 且二次调用为 0",
+                rst1 == 1 and rst2 == 0 and rem2 == {}
+                and g.read_i32(u_norm.ud + U_DEF) == 10
+                and g.read_i32(u_norm.ud + tr.U_ARMOR) == 42)
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1

@@ -268,32 +268,54 @@ class Trainer:
     TB_DEF = 0x88            # TableRowUnitBattle.def   -> UnitData.Def
     TB_ARMOR = 0x7C          # TableRowUnitBattle.armor -> UnitData.Armor
 
-    def restore_stats_from_table(self):
-        """把所有单位里被写成 IMMUNE_DEF 的 防御/护甲，按游戏表数据还原。
+    def _unit_table_def_armor(self, ub):
+        """读取单位表行 TableRowUnitBattle(ub+0x168) 的基础 Def/Armor。"""
+        row = self.g.read_u64(ub + 0x168) if ub else 0
+        if not row:
+            return None, None
+        td = self.g.read_i32(row + self.TB_DEF)
+        ta = self.g.read_i32(row + self.TB_ARMOR)
+        if td is not None and abs(td) >= 100000:
+            td = None
+        if ta is not None and abs(ta) >= 100000:
+            ta = None
+        return td, ta
 
-        用于误写后的补救，也可在退出时兜底。返回修复的单位数。
+    def restore_stats_from_table(self, units=None, remember: dict | None = None):
+        """把单位里值为 IMMUNE_DEF 的 防御/护甲，优先按 remember 其次按游戏表数据还原。
+
+        units=None 时遍历全阵营单位；传入 units 时仅检查这些单位（适合 F1 关闭时轻量守护）。
+        返回修复的单位数。
         """
         g = self.g
         fixed = 0
-        mgr, ccg, groups = self.units()
-        for gi, arr in groups.items():
-            for u in arr:
-                d = g.read_i32(u.ud + U_DEF)
-                a = g.read_i32(u.ud + self.U_ARMOR)
-                if d != self.IMMUNE_DEF and a != self.IMMUNE_DEF:
-                    continue
-                row = g.read_u64(u.ub + 0x168)
-                td = g.read_i32(row + self.TB_DEF) if row else None
-                ta = g.read_i32(row + self.TB_ARMOR) if row else None
-                if d == self.IMMUNE_DEF:
-                    g.write_i32(u.ud + U_DEF, td if (td is not None and abs(td) < 100000) else 0)
-                if a == self.IMMUNE_DEF:
-                    g.write_i32(u.ud + self.U_ARMOR, ta if (ta is not None and abs(ta) < 100000) else 0)
-                fixed += 1
+        if units is None:
+            _mgr, _ccg, groups = self.units()
+            targets = [u for arr in groups.values() for u in arr]
+        else:
+            targets = list(units)
+        for u in targets:
+            if not u:
+                continue
+            d = g.read_i32(u.ud + U_DEF)
+            a = g.read_i32(u.ud + self.U_ARMOR)
+            if d != self.IMMUNE_DEF and a != self.IMMUNE_DEF:
+                if remember is not None:
+                    remember.pop(u.ud, None)
+                continue
+            d0, a0 = remember.pop(u.ud, (None, None)) if remember is not None else (None, None)
+            td, ta = self._unit_table_def_armor(u.ub)
+            if d == self.IMMUNE_DEF:
+                val_d = d0 if (d0 is not None and d0 != self.IMMUNE_DEF and abs(d0) < 100000) else (td if td is not None else 0)
+                g.write_i32(u.ud + U_DEF, val_d)
+            if a == self.IMMUNE_DEF:
+                val_a = a0 if (a0 is not None and a0 != self.IMMUNE_DEF and abs(a0) < 100000) else (ta if ta is not None else 0)
+                g.write_i32(u.ud + self.U_ARMOR, val_a)
+            fixed += 1
         return fixed
 
     def apply_immune_stats(self, units, remember: dict, on=True):
-        """on=True 时把友方 Def/Armor 写成极大值；on=False 时按 remember 还原。
+        """on=True 时把友方 Def/Armor 写成极大值；on=False 时按 remember/表还原。
 
         remember: {ud_addr: (def_orig, armor_orig)}
         返回 (写入数, 还原数)
@@ -304,23 +326,25 @@ class Trainer:
             if on and u.group != self.PLAYER_GROUP:   # 双保险：只写我方阵营
                 continue
             if on:
+                d = g.read_i32(u.ud + U_DEF)
+                a = g.read_i32(u.ud + self.U_ARMOR)
                 if u.ud not in remember:
-                    d = g.read_i32(u.ud + U_DEF)
-                    a = g.read_i32(u.ud + self.U_ARMOR)
-                    remember[u.ud] = (d, a)
-                d0, a0 = remember[u.ud]
-                if d0 is not None and d0 < self.IMMUNE_DEF:
+                    td, ta = self._unit_table_def_armor(u.ub)
+                    orig_d = td if (d is None or d == self.IMMUNE_DEF) else d
+                    orig_a = ta if (a is None or a == self.IMMUNE_DEF) else a
+                    remember[u.ud] = (orig_d, orig_a)
+                if d is not None and d != self.IMMUNE_DEF:
                     if g.write_i32(u.ud + U_DEF, self.IMMUNE_DEF):
                         wrote += 1
-                if a0 is not None and a0 < self.IMMUNE_DEF:
+                if a is not None and a != self.IMMUNE_DEF:
                     if g.write_i32(u.ud + self.U_ARMOR, self.IMMUNE_DEF):
                         wrote += 1
             else:
                 if u.ud in remember:
                     d0, a0 = remember.pop(u.ud)
-                    if d0 is not None:
+                    if d0 is not None and d0 != self.IMMUNE_DEF:
                         g.write_i32(u.ud + U_DEF, d0)
-                    if a0 is not None:
+                    if a0 is not None and a0 != self.IMMUNE_DEF:
                         g.write_i32(u.ud + self.U_ARMOR, a0)
                     restored += 1
         return wrote, restored

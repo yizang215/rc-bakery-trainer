@@ -26,7 +26,7 @@ from engine import (Game, load_class_cache, save_class_cache, classes_look_compl
                     B_ISDEAD, I_NUM, I_ITEMID)
 from cheats import Trainer
 
-APP_TITLE = "Reverse Collapse 修改器  v1.10"
+APP_TITLE = "Reverse Collapse 修改器  v1.11"
 GAME_EXE = "ReverseCollapse.exe"
 
 PM_LIST_BAG = 0x88
@@ -236,6 +236,8 @@ class TrainerApp:
         self.ep_max.clear()
         self._item_max_raised_logged = False
         self._gene_no_inherit_logged = False
+        self._immune_writes = 0
+        self._immune_remember.clear()
         if self.game:
             try:
                 self.game.close()
@@ -260,8 +262,8 @@ class TrainerApp:
     def _on_close(self):
         self.stop_evt.set()
         try:
-            if self.trainer and self._immune_writes:
-                n = self.trainer.restore_stats_from_table()
+            if self.trainer:
+                n = self.trainer.restore_stats_from_table(remember=self._immune_remember)
                 if n:
                     print(f"[exit] 已还原 {n} 个单位的 防御/护甲")
         except Exception:
@@ -364,12 +366,15 @@ class TrainerApp:
             if self.var_item.get():
                 self._apply_items()
             return
-        if not self.var_hp.get() and self._immune_writes:
-            rst = tr.restore_stats_from_table()
-            self._immune_writes = 0
-            self._immune_remember.clear()
+        if not self.var_hp.get():
+            if self._immune_writes:
+                rst = tr.restore_stats_from_table(remember=self._immune_remember)
+                self._immune_writes = 0
+                self._immune_remember.clear()
+            else:
+                rst = tr.restore_stats_from_table(units=units, remember=self._immune_remember)
             if rst:
-                self._log(f"F1 已关闭：{rst} 个单位的 防御/护甲 已按游戏表数据还原")
+                self._log(f"F1 已关闭：{rst} 个单位的 防御/护甲 已还原为正常值")
         extra = "；免伤生效中" if self.var_hp.get() else ""
         self._status(f"战斗中 · 第 {rnd} 回合",
                      f"我方单位 {len(units)} 个（修改已生效{extra}）")
