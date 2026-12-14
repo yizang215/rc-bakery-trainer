@@ -26,7 +26,7 @@ from engine import (Game, load_class_cache, save_class_cache, classes_look_compl
                     B_ISDEAD, I_NUM, I_ITEMID)
 from cheats import Trainer
 
-APP_TITLE = "Reverse Collapse 修改器  v1.9"
+APP_TITLE = "Reverse Collapse 修改器  v1.10"
 GAME_EXE = "ReverseCollapse.exe"
 
 PM_LIST_BAG = 0x88
@@ -151,7 +151,7 @@ class TrainerApp:
                         variable=self.var_ep).pack(anchor="w", pady=3)
         itm = ttk.Frame(box)
         itm.pack(anchor="w", pady=3, fill="x")
-        ttk.Checkbutton(itm, text="④ 道具无限制 —— 背包/临时包补满携带上限 + 仓库/材料补齐 + 防归零   [F4]",
+        ttk.Checkbutton(itm, text="④ 道具无限制 —— 背包/临时包按高水位与携带上限锁定 + 仓库/材料补齐 + 防归零   [F4]",
                         variable=self.var_item).pack(side="left")
         ttk.Label(itm, text="  仓库/材料余量").pack(side="left", padx=(8, 2))
         ttk.Spinbox(itm, from_=0, to=90, width=4,
@@ -342,6 +342,8 @@ class TrainerApp:
             return
         for hk in self.hotkeys.pressed():
             self._toggle_by_hotkey(hk)
+        if not self.var_item.get():
+            tr.reset_item_tracking()
 
         mgr = tr.manager()
         if not mgr:
@@ -439,7 +441,7 @@ class TrainerApp:
         return max(0, min(90, v))
 
     def _apply_items(self):
-        """道具锁数量（v1.9）：抬高全局上限 + 背包/临时包补满携带上限 + 仓库/材料按余量补齐。"""
+        """道具锁数量（v1.10）：抬高全局上限 + 背包/临时包按高水位与携带上限锁定 + 仓库/材料补齐。"""
         g = self.game
         tr = self.trainer
         if not g or not tr:
@@ -454,7 +456,7 @@ class TrainerApp:
         try:
             # ① 先抬高全局堆叠上限：这是消除"拾取归零"的关键
             raised = tr.raise_item_maximum()
-            # ② 再按容器类型补齐（背包/临时包补满 maxcarry，仓库/材料补到 99-margin）
+            # ② 再按高水位与容器类型补齐
             n, _detail = tr.lock_items(
                 lists, margin=margin,
                 fill_zero=self.var_item_fillzero.get())
@@ -466,7 +468,7 @@ class TrainerApp:
             self._log(f"全局堆叠上限已抬高到 {tr.ITEM_MAX_RAISE}"
                       "（这是修复「拾取归零」的关键）")
         if n:
-            self._log(f"道具已补齐：{n} 个格子（背包/临时包按携带上限，仓库/材料按 99-{margin}）")
+            self._log(f"道具已补齐：{n} 个格子（背包/临时包按高水位/携带上限，仓库/材料按 99-{margin}）")
 
     # ---------------------------------------------------------------- 潜能密钥
     def _potential_target(self) -> int:

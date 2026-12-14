@@ -62,7 +62,7 @@ class Trainer:
         self.ok = all(k in classes for k in need[:3])
         self.magic = None          # None=未知, True/False=已判定
         self._item_meta_cache: dict[int, tuple[int, int]] = {}
-        self._seen_positive_items: set[int] = set()
+        self._item_high_water: dict[tuple[int, int], int] = {}
 
     # ------------------------------------------------------------ 管理器
     def manager(self):
@@ -396,23 +396,22 @@ class Trainer:
                     n += 1
         return n
 
-    # ---- 道具锁数量（v1.9：抬高全局上限 + 背包补满携带上限 + 仓库/材料按全局上限留余量）
-    # 真正根因（2026-10-30 反汇编 + 2026-12-15 实机复核，见 docs\技术说明.md 第 15/17 节）：
-    #   1. PileItemToList(0xB69930) 会调用 set_itemNum(0xFD6E60)，而
-    #        set_itemNum: max = Mathf.Max(0, cur + GetItemMaxAdd(itemId))
-    #        GetItemMaxAdd(0xB5AAA0) = min(itemMaximum - Σ(itemId 所有堆叠), itemMaximum)
-    #      当 itemMaximum=99 且跨背包总量 > 99 时 max=0 → 格子被写成 0。
-    #      对策：把 itemMaximum（manager+0x298）抬高到 9999。
-    #   2. TableRowItem.maxcarry(+0x4C) 是**背包单格携带上限**，消耗品大多只有 2~20
-    #      （实机 24 件里 21 件 <= 20），而仓库/材料按全局上限 99（非 maxcarry）堆叠。
-    #      v1.6~v1.8 对所有列表一律写 target = maxcarry - 20，导致背包消耗品和大部分仓库道具
-    #      算出的 target <= 0 被跳过，表现为"无限道具无效"。
-    # 对策：
+    # ---- 道具锁数量（v1.10：高水位锁定 + 背包/临时包保携带上限 + 仓库/材料按余量补齐）
+    # 真正根因（2026-10-30 反汇编 + 2026-12-15 实机复核，见 docs\技术说明.md 第 15/17/18 节）：
+    #   1. PileItemToList(0xB69930) 会调用 set_itemNum(0xFD6E60)，当 itemMaximum=99 且
+    #      跨背包总量 > 99 时 clamp 上限为 0 → 格子被写成 0。对策：抬高 manager+0x298 到 9999。
+    #   2. TableRowItem.maxcarry(+0x4C) 是基础单格携带上限（消耗品多为 2~20），但关卡预设、
+    #      背包升级/科技或战前自带堆叠经常超过 maxcarry（如实机关卡 105010 中"空袭导弹"
+    #      itemId=1021 当前 15 个但 maxcarry=5；破片手雷 70 个但 maxcarry=6）。
+    #      v1.9 按 target=maxcarry 锁定导致 15→14 不会被补回，直到掉到 5 以下。
+    #   3. 未懒加载的表行 m_cachedDataRow 可能为 0（如实机材料 30009 num=107, row=0）。
+    # 对策（v1.10）：
     #   ① 抬高 itemMaximum 到 9999（防归零）；
-    #   ② 背包 / 临时包直接补到自身 maxcarry（补满携带上限，战斗用 1 个立刻补回）；
-    #   ③ 仓库 / 材料按 max(99, maxcarry) - margin（默认 79）补齐；
-    #   ④ 记住本局见过正数的 ItemData 地址，1→0 用尽时即使未勾 fill_zero 也能补回；
-    #   ⑤ 只上调、不下调，绝不减少玩家已有道具。
+    #   ② 记录开启 F4 期间每格 (item_addr, itemId) 的历史最高正数 high_water；
+    #   ③ 背包 / 临时包：target = max(maxcarry, high_water)，无论预设高于上限还是低于上限，
+    #      消耗 1 个立刻补回；1→0 用尽也自动补回；
+    #   ④ 仓库 / 材料：target = max(1, max(99, maxcarry) - margin, high_water)，且 row==0 不跳过；
+    #   ⑤ 仅跳过明确不可堆叠的配件（type == 5），只上调不下调。
     ITEM_MARGIN = 20
     ITEM_MAX_RAISE = 9999
     STORAGE_BASE_CAP = 99
@@ -425,12 +424,16 @@ class Trainer:
             self._item_meta_cache = cache
         return cache
 
-    def _seen_items(self) -> set[int]:
-        seen = getattr(self, "_seen_positive_items", None)
-        if seen is None:
-            seen = set()
-            self._seen_positive_items = seen
-        return seen
+    def _high_water(self) -> dict[tuple[int, int], int]:
+        hw = getattr(self, "_item_high_water", None)
+        if hw is None:
+            hw = {}
+            self._item_high_water = hw
+        return hw
+
+    def reset_item_tracking(self):
+        """清空已记录的道具高水位（关闭 F4 或重连时调用）。"""
+        self._high_water().clear()
 
     def item_meta(self, it, iid=None) -> tuple[int, int | None]:
         """读 ItemData 对应表行的 (maxcarry, type)，支持按 itemId 缓存兜底。"""
@@ -473,15 +476,17 @@ class Trainer:
         return (self.g.read_i32(mgr + PM_ITEM_MAX) or 0) >= want
 
     def lock_items(self, lists, margin=None, fill_zero=False):
-        """按容器类型补齐道具数量：背包/临时包补满 maxcarry，仓库/材料补到 99-margin。
+        """按高水位与容器类型补齐道具数量。
 
-        只上调、不下调；不可堆叠（type == 5）或属性未知的道具不动。
-        fill_zero=True 时连数量为 0 的格子也补；本局见过正数的格子用尽归零后也会补回。
+        背包/临时包：target = max(maxcarry, high_water)，既补满携带上限又守住超上限堆叠；
+        仓库/材料：target = max(1, max(99, maxcarry) - margin, high_water)；
+        仅跳过明确不可堆叠的配件（type == 5），未懒加载表行（row == 0）照常保护；
+        只上调、不下调；fill_zero=True 或曾见过正数的格子归零后自动补回。
         返回 (改动格数, 明细[(label,itemId,old,new)])。
         """
         g = self.g
         margin = self.ITEM_MARGIN if margin is None else max(0, int(margin))
-        seen_pos = self._seen_items()
+        hw = self._high_water()
         changed = 0
         detail = []
         for lst, label in lists:
@@ -501,19 +506,21 @@ class Trainer:
                 if iid is None or num is None or iid <= 0:
                     continue
                 mc, typ = self.item_meta(it, iid)
-                if typ is None or typ == 5:
+                if typ == 5:
                     continue
-                if num > 0:
-                    seen_pos.add(it)
-                elif not fill_zero and it not in seen_pos:
+                key = (it, iid)
+                if 0 < num < 100_000 and num > hw.get(key, 0):
+                    hw[key] = num
+                hi = hw.get(key, 0)
+                if num <= 0 and not fill_zero and hi <= 0:
                     continue
                 if is_storage:
                     base = max(self.STORAGE_BASE_CAP, mc if mc > 0 else 0)
-                    target = max(1, base - margin)
+                    target = max(1, base - margin, hi)
                 else:
-                    if mc <= 0:
+                    target = max(mc if mc > 0 else 0, hi)
+                    if target <= 0:
                         continue
-                    target = mc
                 if num < target:                 # 只上调，绝不减少玩家已有道具
                     if g.write_i32(it + I_NUM, target):
                         changed += 1

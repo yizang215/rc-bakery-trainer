@@ -1,10 +1,10 @@
-"""离线自检 v1.9：用假内存验证道具/潜能/类型表完整性逻辑（不需要游戏）。
+"""离线自检 v1.10：用假内存验证道具/潜能/类型表完整性逻辑（不需要游戏）。
 
 重点覆盖实测发现的坑：
   1. 潜能/道具要用 RCGamePlayManager（不是 RCMapBattleManager）；
-  2. 道具只上调不下调，不可堆叠(type==5)/属性未知的格子不动；
-  3. 背包/临时包补满各自 maxcarry（含 mc<=20 的消耗品），1→0 用尽自动补回；
-  4. 仓库/材料按 99-margin 补齐，小 maxcarry 不被跳过；row==0 时命中缓存兜底；
+  2. 道具只上调不下调，不可堆叠(type==5)/属性未知且从未见过正数的格子不动；
+  3. 背包/临时包按 max(maxcarry, high_water) 锁定（超上限携带如"空袭导弹 15/mc=5"用 1 个立刻补回 15，1→0 自动恢复）；
+  4. 仓库/材料按 max(99-margin, high_water) 补齐，小 maxcarry 与 row==0 均不跳过；
   5. 全局堆叠上限要能被抬高（消除 clamp 上限算成 0 的归零）；
   6. 残缺的类型表必须被拒绝（否则同一局游戏内一直显示"未进入战斗"）。
 
@@ -193,6 +193,50 @@ def main():
                 g.read_i32(d_small + I_NUM) == 99 and
                 g.read_i32(m_mat + I_NUM) == 99,
                 f"(n2={n2})")
+
+    print("3b) 高水位锁定（空袭导弹 15/mc=5 + row==0 大堆叠 + reset_item_tracking + 防串号）")
+    b_missile = make_item(g, 0x504000, 1021, 15, 5, typ=7)  # 实机空袭导弹：num=15, mc=5
+    m_norow = 0x504400
+    put_i32(g, m_norow + I_ITEMID, 30009)
+    put_i32(g, m_norow + I_NUM, 107)
+    put_u64(g, m_norow + I_ROWDATA, 0)                      # 实机材料 30009：row=0, num=107
+    bag_hw = make_list(g, 0x604000, [b_missile])
+    mat_hw = make_list(g, 0x604800, [m_norow])
+
+    # 首轮学习高水位（不改数）
+    n_hw0, _ = tr.lock_items([(bag_hw, "背包"), (mat_hw, "材料")], margin=20, fill_zero=False)
+    ok &= check("首轮学习高水位不下调 (n=0)", n_hw0 == 0 and g.read_i32(b_missile + I_NUM) == 15)
+
+    # 模拟战斗使用 1 发空袭导弹 (15->14) + 材料消耗 1 个 (107->106)
+    put_i32(g, b_missile + I_NUM, 14)
+    put_i32(g, m_norow + I_NUM, 106)
+    n_hw1, det_hw1 = tr.lock_items([(bag_hw, "背包"), (mat_hw, "材料")], margin=20, fill_zero=False)
+    ok &= check("15->14 / 107->106 均立刻补回",
+                n_hw1 == 2 and g.read_i32(b_missile + I_NUM) == 15 and g.read_i32(m_norow + I_NUM) == 107,
+                f"({n_hw1}, {det_hw1})")
+
+    # 模拟拾取增加到 17，再消耗 1 个变成 16 -> 应补回 17
+    put_i32(g, b_missile + I_NUM, 17)
+    tr.lock_items([(bag_hw, "背包")], margin=20, fill_zero=False)
+    put_i32(g, b_missile + I_NUM, 16)
+    tr.lock_items([(bag_hw, "背包")], margin=20, fill_zero=False)
+    ok &= check("拾取到 17 后消耗 16 -> 补回 17", g.read_i32(b_missile + I_NUM) == 17)
+
+    # 同地址换 itemId 不串号：换为 itemId=1032 (mc=4, num=4) 不受之前 17 影响
+    put_i32(g, b_missile + I_ITEMID, 1032)
+    put_i32(g, b_missile + 0x100 + TRI_MAXCARRY, 4)
+    put_i32(g, b_missile + I_NUM, 4)
+    tr.lock_items([(bag_hw, "背包")], margin=20, fill_zero=False)
+    ok &= check("同地址换 itemId 不串用旧高水位", g.read_i32(b_missile + I_NUM) == 4)
+
+    # reset_item_tracking 后不再保留旧高水位
+    put_i32(g, b_missile + I_ITEMID, 1021)
+    put_i32(g, b_missile + I_NUM, 15)
+    tr.lock_items([(bag_hw, "背包")], margin=20, fill_zero=False)
+    tr.reset_item_tracking()
+    put_i32(g, b_missile + I_NUM, 8)
+    tr.lock_items([(bag_hw, "背包")], margin=20, fill_zero=False)
+    ok &= check("reset_item_tracking 后按新值 8 重新学习", g.read_i32(b_missile + I_NUM) == 8)
 
     print("4) 潜能：talentPoint 链 + costGenePoint 清零")
     sd, inh = 0x700000, 0x710000
