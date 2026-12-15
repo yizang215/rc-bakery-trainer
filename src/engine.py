@@ -141,6 +141,7 @@ I_ROWDATA = 0x20          # TableRowItem*（缓存的表行，取 maxcarry 用�
 # 走进"新建堆叠"分支（新建失败 → 界面显示 0/不可用）。
 TRI_MAXCARRY = 0x4C
 TRI_TYPE = 0x30           # type == 5 表示"不并入"（PileItemToList 遇到就跳过该格）
+TRI_CONSUME_TYPE = 0xE4   # consume_type != 0 时 EndUseItem 跳过扣减/删格（==1 隐藏数字，写 2 既不消耗又正常显示数字）
 
 # ------------------------------------------------ RCGamePlayManager 存档链
 # GetInheritTalentPoint()(RVA 0xB5A3F0)：

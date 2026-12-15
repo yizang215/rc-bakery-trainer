@@ -29,6 +29,7 @@ from engine import (Game, Snapshot, MAGIC, CLS_NAME_OFF,
                     U_TABLEID, U_ISNPC, U_GROUP, U_LEVEL, U_MAXHP, U_MAXAP, U_MAXSP,
                     U_HP, U_AP, U_SP, U_EP, U_FORCEFIELD, U_ATK, U_DEF,
                     I_ID, I_ITEMID, I_NUM, I_ROWDATA, TRI_MAXCARRY, TRI_TYPE,
+                    TRI_CONSUME_TYPE,
                     PM_SAVEDATA, SD_INHERIT, INHERIT_TALENTPOINT,
                     PM_OWNED_GP, PM_COST_GP, PM_ITEM_MAX, PM_DIC_CHAR,
                     CH_COST_GENE, CH_UNITID,
@@ -63,6 +64,7 @@ class Trainer:
         self.magic = None          # None=未知, True/False=已判定
         self._item_meta_cache: dict[int, tuple[int, int]] = {}
         self._item_high_water: dict[tuple[int, int], int] = {}
+        self._consume_remember: dict[int, int] = {}
 
     # ------------------------------------------------------------ 管理器
     def manager(self):
@@ -550,6 +552,81 @@ class Trainer:
                         changed += 1
                         detail.append((label, iid, num, target))
         return changed, detail
+
+    # ---- 战斗零消耗（v1.12：改 TableRowItem.consume_type = 2）----------------
+    # 反汇编证据（EndUseItem 0xB527B0）：
+    #   cmp dword ptr [row+0xE4], 0; jne 跳过扣减 —— 非 0 即不扣数量、不 RemoveItem 删格。
+    #   全库仅 4 处 UI 文本格式化精确判断 == 1（隐藏数字），写 2 既零消耗又保留真实数字显示。
+    NO_CONSUME_MARK = 2
+
+    def _consume_cache(self) -> dict[int, int]:
+        rem = getattr(self, "_consume_remember", None)
+        if rem is None:
+            rem = {}
+            self._consume_remember = rem
+        return rem
+
+    def _iter_list_items(self, lists):
+        """遍历 [(lst, label), ...] 中所有有效 ItemData*。"""
+        g = self.g
+        for lst, _label in lists or ():
+            if not lst:
+                continue
+            size = g.read_u32(lst + 0x18)
+            items = g.read_u64(lst + 0x10)
+            if not items or not size or size > 3000:
+                continue
+            for i in range(size):
+                it = g.read_u64(items + 0x20 + i * 8)
+                if it:
+                    yield it
+
+    def apply_no_consume(self, lists) -> int:
+        """把可堆叠道具的表行 consume_type(0xE4) 设为 2，使 EndUseItem 跳过扣减/删格。"""
+        g = self.g
+        rem = self._consume_cache()
+        wrote = 0
+        seen_rows = set()
+        for it in self._iter_list_items(lists):
+            row = g.read_u64(it + I_ROWDATA)
+            if not row or row in seen_rows:
+                continue
+            seen_rows.add(row)
+            typ = g.read_i32(row + TRI_TYPE)
+            if typ == 5:
+                continue
+            ct = g.read_i32(row + TRI_CONSUME_TYPE)
+            if ct == 0:
+                rem.setdefault(row, 0)
+                if g.write_i32(row + TRI_CONSUME_TYPE, self.NO_CONSUME_MARK):
+                    wrote += 1
+            elif ct == self.NO_CONSUME_MARK:
+                rem.setdefault(row, 0)
+        return wrote
+
+    def restore_no_consume(self, lists=None) -> int:
+        """把被写成 NO_CONSUME_MARK(2) 的 consume_type 还原为 0（含重启后残留）。"""
+        g = self.g
+        rem = self._consume_cache()
+        restored = 0
+        restored_rows = set()
+        for row, orig in list(rem.items()):
+            ct = g.read_i32(row + TRI_CONSUME_TYPE)
+            if ct == self.NO_CONSUME_MARK:
+                if g.write_i32(row + TRI_CONSUME_TYPE, orig):
+                    restored += 1
+            restored_rows.add(row)
+        rem.clear()
+        if lists:
+            for it in self._iter_list_items(lists):
+                row = g.read_u64(it + I_ROWDATA)
+                if not row or row in restored_rows:
+                    continue
+                restored_rows.add(row)
+                if g.read_i32(row + TRI_CONSUME_TYPE) == self.NO_CONSUME_MARK:
+                    if g.write_i32(row + TRI_CONSUME_TYPE, 0):
+                        restored += 1
+        return restored
 
     # ------------------------------------------------------------ 潜能（两个字段都做）
     # ① InheritData.talentPoint：角色天赋/潜能加点（GetInheritTalentPoint 读取链）

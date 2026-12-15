@@ -26,7 +26,7 @@ from engine import (Game, load_class_cache, save_class_cache, classes_look_compl
                     B_ISDEAD, I_NUM, I_ITEMID)
 from cheats import Trainer
 
-APP_TITLE = "Reverse Collapse 修改器  v1.11"
+APP_TITLE = "Reverse Collapse 修改器  v1.12"
 GAME_EXE = "ReverseCollapse.exe"
 
 PM_LIST_BAG = 0x88
@@ -151,7 +151,7 @@ class TrainerApp:
                         variable=self.var_ep).pack(anchor="w", pady=3)
         itm = ttk.Frame(box)
         itm.pack(anchor="w", pady=3, fill="x")
-        ttk.Checkbutton(itm, text="④ 道具无限制 —— 背包/临时包按高水位与携带上限锁定 + 仓库/材料补齐 + 防归零   [F4]",
+        ttk.Checkbutton(itm, text="④ 道具无限制 —— 战斗使用零消耗（含 1 格上限/经典模式）+ 数量补齐 + 防归零   [F4]",
                         variable=self.var_item).pack(side="left")
         ttk.Label(itm, text="  仓库/材料余量").pack(side="left", padx=(8, 2))
         ttk.Spinbox(itm, from_=0, to=90, width=4,
@@ -266,6 +266,9 @@ class TrainerApp:
                 n = self.trainer.restore_stats_from_table(remember=self._immune_remember)
                 if n:
                     print(f"[exit] 已还原 {n} 个单位的 防御/护甲")
+                n_nc = self.trainer.restore_no_consume(self._item_lists())
+                if n_nc:
+                    print(f"[exit] 已还原 {n_nc} 种道具的正常消耗")
         except Exception:
             pass
         try:
@@ -346,6 +349,9 @@ class TrainerApp:
             self._toggle_by_hotkey(hk)
         if not self.var_item.get():
             tr.reset_item_tracking()
+            rst_nc = tr.restore_no_consume(self._item_lists())
+            if rst_nc:
+                self._log(f"F4 已关闭：{rst_nc} 种道具已恢复正常消耗")
 
         mgr = tr.manager()
         if not mgr:
@@ -445,29 +451,43 @@ class TrainerApp:
             v = 20
         return max(0, min(90, v))
 
+    def _item_lists(self):
+        """读取 RCGamePlayManager 的背包/仓库/临时包/材料列表。"""
+        g = self.game
+        tr = self.trainer
+        if not g or not tr:
+            return []
+        pm = tr.play_manager()
+        if not pm:
+            return []
+        return [(g.read_u64(pm + off), label) for off, label in
+                ((PM_LIST_BAG, "背包"), (PM_LIST_DEPOT, "仓库"),
+                 (PM_LIST_TEMP_BAG, "临时包"), (PM_LIST_MATERIAL, "材料"))]
+
     def _apply_items(self):
-        """道具锁数量（v1.10）：抬高全局上限 + 背包/临时包按高水位与携带上限锁定 + 仓库/材料补齐。"""
+        """道具锁数量（v1.12）：战斗使用零消耗（consume_type=2）+ 抬高上限 + 高水位/携带上限补齐。"""
         g = self.game
         tr = self.trainer
         if not g or not tr:
             return
-        pm = tr.play_manager()
-        if not pm:
+        lists = self._item_lists()
+        if not lists:
             return
-        lists = [(g.read_u64(pm + off), label) for off, label in
-                 ((PM_LIST_BAG, "背包"), (PM_LIST_DEPOT, "仓库"),
-                  (PM_LIST_TEMP_BAG, "临时包"), (PM_LIST_MATERIAL, "材料"))]
         margin = self._item_margin()
         try:
-            # ① 先抬高全局堆叠上限：这是消除"拾取归零"的关键
+            # ① 先开启战斗使用零消耗（consume_type=2，防 1 格上限删格/经典模式扣减）
+            nc = tr.apply_no_consume(lists)
+            # ② 抬高全局堆叠上限：消除"拾取归零"
             raised = tr.raise_item_maximum()
-            # ② 再按高水位与容器类型补齐
+            # ③ 再按高水位与容器类型补齐（覆盖合成/整备等非 EndUseItem 消耗）
             n, _detail = tr.lock_items(
                 lists, margin=margin,
                 fill_zero=self.var_item_fillzero.get())
         except Exception as e:
             self._log(f"道具锁定异常：{type(e).__name__}: {e}")
             return
+        if nc:
+            self._log(f"战斗道具零消耗已启用：{nc} 种道具（不再扣减/删格）")
         if raised and not self._item_max_raised_logged:
             self._item_max_raised_logged = True
             self._log(f"全局堆叠上限已抬高到 {tr.ITEM_MAX_RAISE}"

@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 from cheats import Trainer, Unit                               # noqa: E402
 from engine import (I_ITEMID, I_NUM, I_ROWDATA, TRI_MAXCARRY, TRI_TYPE,  # noqa: E402
-                    PM_ITEM_MAX, PM_SAVEDATA, SD_INHERIT,
+                    TRI_CONSUME_TYPE, PM_ITEM_MAX, PM_SAVEDATA, SD_INHERIT,
                     INHERIT_TALENTPOINT, PM_DIC_CHAR, CH_COST_GENE, CH_UNITID,
                     U_DEF, classes_look_complete, MIN_CLASSES, REQUIRED_CLASSES)
 
@@ -310,6 +310,33 @@ def main():
                 rst1 == 1 and rst2 == 0 and rem2 == {}
                 and g.read_i32(u_norm.ud + U_DEF) == 10
                 and g.read_i32(u_norm.ud + tr.U_ARMOR) == 42)
+
+    print("7) 战斗零消耗（consume_type = 2，含经典模式 1 格上限 & 重启残留还原）")
+    nc_mine = make_item(g, 0x950000, 900006, 1, 1, typ=1)    # 经典模式 1 格上限 破片绊雷 (ct=0)
+    nc_acc = make_item(g, 0x950400, 60101, 1, 99, typ=5)     # 配件 (ct=0) → 跳过
+    nc_nat = make_item(g, 0x950800, 999999, 1, 1, typ=1)     # 游戏原生无限道具 ct=1 → 不动
+    put_i32(g, nc_nat + 0x100 + TRI_CONSUME_TYPE, 1)
+    nc_lst = make_list(g, 0x960000, [nc_mine, nc_acc, nc_nat])
+    w_nc1 = tr.apply_no_consume([(nc_lst, "背包")])
+    w_nc2 = tr.apply_no_consume([(nc_lst, "背包")])
+    ok &= check("仅修改 ct=0 的非配件道具为 2，二轮不重复写",
+                w_nc1 == 1 and w_nc2 == 0
+                and g.read_i32(nc_mine + 0x100 + TRI_CONSUME_TYPE) == tr.NO_CONSUME_MARK
+                and g.read_i32(nc_acc + 0x100 + TRI_CONSUME_TYPE) == 0
+                and g.read_i32(nc_nat + 0x100 + TRI_CONSUME_TYPE) == 1,
+                f"(w1={w_nc1}, w2={w_nc2})")
+    r_nc1 = tr.restore_no_consume([(nc_lst, "背包")])
+    ok &= check("restore_no_consume 将 2 还原为 0，保持原生 1 不变",
+                r_nc1 == 1
+                and g.read_i32(nc_mine + 0x100 + TRI_CONSUME_TYPE) == 0
+                and g.read_i32(nc_nat + 0x100 + TRI_CONSUME_TYPE) == 1)
+    # 模拟重启修改器：_consume_remember 为空但表行残留 2
+    put_i32(g, nc_mine + 0x100 + TRI_CONSUME_TYPE, tr.NO_CONSUME_MARK)
+    tr._consume_cache().clear()
+    r_nc2 = tr.restore_no_consume([(nc_lst, "背包")])
+    ok &= check("重启后 remember 为空仍能清理残留 2 -> 0",
+                r_nc2 == 1 and g.read_i32(nc_mine + 0x100 + TRI_CONSUME_TYPE) == 0
+                and g.read_i32(nc_nat + 0x100 + TRI_CONSUME_TYPE) == 1)
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1
