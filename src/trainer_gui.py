@@ -26,7 +26,7 @@ from engine import (Game, load_class_cache, save_class_cache, classes_look_compl
                     B_ISDEAD, I_NUM, I_ITEMID)
 from cheats import Trainer
 
-APP_TITLE = "Reverse Collapse 修改器  v1.12"
+APP_TITLE = "Reverse Collapse 修改器  v1.13"
 GAME_EXE = "ReverseCollapse.exe"
 
 PM_LIST_BAG = 0x88
@@ -37,7 +37,8 @@ PM_LIST_MATERIAL = 0xA8
 ITEM_TARGET = 99
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
-VK = {"F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75}
+VK = {"F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74,
+      "F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79}
 
 
 class MSG(ctypes.Structure):
@@ -60,7 +61,7 @@ class HotkeyPoller:
 
     WM_HOTKEY = 0x0312
 
-    def __init__(self, names=("F1", "F2", "F3", "F4", "F5", "F6")):
+    def __init__(self, names=("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10")):
         self.names = list(names)
         self._q = []
         self._lock = threading.Lock()
@@ -95,8 +96,8 @@ class TrainerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("800x640")
-        self.root.minsize(720, 580)
+        self.root.geometry("880x730")
+        self.root.minsize(780, 650)
         self.root.attributes("-topmost", False)   # 默认不置顶
 
         self.q = queue.Queue()
@@ -109,15 +110,32 @@ class TrainerApp:
         self.ep_max = {}         # ud_addr -> EP 上限（普通角色为 0）
         self._immune_remember = {}    # ud_addr -> (原Def, 原Armor)，关闭 F1 时还原
         self._immune_writes = 0
+        self._maxap_remember = {}     # ud_addr -> 原MaxAp
+        self._maxap_writes = 0
+        self._atk_remember = {}       # ud_addr -> 原Atk
+        self._atk_writes = 0
+        self._hit_remember = {}       # ud_addr -> 原Hit
+        self._hit_writes = 0
+        self._crit_remember = {}      # ud_addr -> 原Critical
+        self._crit_writes = 0
         self.hotkeys = HotkeyPoller()
 
         self.var_hp = tk.BooleanVar(value=True)
         self.var_ap = tk.BooleanVar(value=True)
         self.var_ep = tk.BooleanVar(value=True)
-        self.var_item = tk.BooleanVar(value=False)
-        self.var_cd = tk.BooleanVar(value=False)
-        self.var_potential_on = tk.BooleanVar(value=False)   # 潜能密钥总开关
+        self.var_item = tk.BooleanVar(value=True)
+        self.var_cd = tk.BooleanVar(value=True)
+        self.var_potential_on = tk.BooleanVar(value=False)   # 潜能密钥总开关（唯一默认不勾选）
         self.var_potential = tk.IntVar(value=99)             # 锁到该值
+        self.var_maxap_on = tk.BooleanVar(value=True)
+        self.var_maxap_val = tk.StringVar(value="30")
+        self.var_atk_on = tk.BooleanVar(value=True)
+        self.var_atk_mode = tk.StringVar(value="攻击倍数")
+        self.var_atk_val = tk.StringVar(value="5")
+        self.var_hit_on = tk.BooleanVar(value=True)
+        self.var_hit_val = tk.StringVar(value="999")
+        self.var_crit_on = tk.BooleanVar(value=True)
+        self.var_crit_val = tk.StringVar(value="100")
         self.var_item_margin = tk.IntVar(value=20)           # 道具锁 maxCarry - margin
         self.var_item_fillzero = tk.BooleanVar(value=True)   # 把已被清零的格子补回来
         self._item_max_raised_logged = False                 # 抬高上限只提示一次
@@ -163,12 +181,43 @@ class TrainerApp:
         ttk.Checkbutton(box, text="⑥ 潜能密钥 —— 退还「已花费潜能」（面板立即有数）   [F6]",
                         variable=self.var_potential_on).pack(anchor="w", pady=3)
 
+        map_row = ttk.Frame(box)
+        map_row.pack(anchor="w", pady=3, fill="x")
+        ttk.Checkbutton(map_row, text="⑦ 最大行动力 —— 修改我方单位行动力上限   [F7]",
+                        variable=self.var_maxap_on).pack(side="left")
+        ttk.Label(map_row, text="  目标上限").pack(side="left", padx=(8, 2))
+        ttk.Spinbox(map_row, from_=1, to=999, width=5,
+                    textvariable=self.var_maxap_val).pack(side="left")
+
+        atk_row = ttk.Frame(box)
+        atk_row.pack(anchor="w", pady=3, fill="x")
+        ttk.Checkbutton(atk_row, text="⑧ 攻击强化 —— 修改我方单位攻击力   [F8]",
+                        variable=self.var_atk_on).pack(side="left")
+        cmb = ttk.Combobox(atk_row, values=("攻击倍数", "固定攻击"), width=8,
+                           state="readonly", textvariable=self.var_atk_mode)
+        cmb.pack(side="left", padx=(10, 4))
+        cmb.bind("<<ComboboxSelected>>", self._on_atk_mode_changed)
+        ttk.Spinbox(atk_row, from_=1, to=999999, width=7,
+                    textvariable=self.var_atk_val).pack(side="left")
+
+        hc_row = ttk.Frame(box)
+        hc_row.pack(anchor="w", pady=3, fill="x")
+        ttk.Checkbutton(hc_row, text="⑨ 命中率   [F9]",
+                        variable=self.var_hit_on).pack(side="left")
+        ttk.Spinbox(hc_row, from_=1, to=9999, width=6,
+                    textvariable=self.var_hit_val).pack(side="left", padx=(4, 16))
+        ttk.Checkbutton(hc_row, text="⑩ 暴击率   [F10]",
+                        variable=self.var_crit_on).pack(side="left")
+        ttk.Spinbox(hc_row, from_=1, to=999, width=5,
+                    textvariable=self.var_crit_val).pack(side="left", padx=(4, 0))
+
         mid = ttk.LabelFrame(self.root, text=" 我方单位实时状态 ")
         mid.pack(fill="both", expand=True, **pad)
-        cols = ("table", "hp", "ap", "sp", "ep", "state")
+        cols = ("table", "hp", "ap", "sp", "ep", "atk", "hc", "state")
         self.tree = ttk.Treeview(mid, columns=cols, show="headings", height=7)
-        for c, t, w in (("table", "单位", 110), ("hp", "HP", 130), ("ap", "AP", 100),
-                        ("sp", "SP", 100), ("ep", "EP", 80), ("state", "状态", 80)):
+        for c, t, w in (("table", "单位", 100), ("hp", "HP", 110), ("ap", "AP", 90),
+                        ("sp", "SP", 90), ("ep", "EP", 65), ("atk", "ATK", 75),
+                        ("hc", "命中/暴击", 95), ("state", "状态", 70)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="center")
         self.tree.pack(fill="both", expand=True, padx=6, pady=6)
@@ -222,7 +271,7 @@ class TrainerApp:
                 self.tree.delete(i)
             items = []
         for i, r in enumerate(rows):
-            vals = (r["name"], r["hp"], r["ap"], r["sp"], r["ep"], r["state"])
+            vals = (r["name"], r["hp"], r["ap"], r["sp"], r["ep"], r["atk"], r["hc"], r["state"])
             if i < len(items):
                 self.tree.item(items[i], values=vals)
             else:
@@ -238,6 +287,14 @@ class TrainerApp:
         self._gene_no_inherit_logged = False
         self._immune_writes = 0
         self._immune_remember.clear()
+        self._maxap_writes = 0
+        self._maxap_remember.clear()
+        self._atk_writes = 0
+        self._atk_remember.clear()
+        self._hit_writes = 0
+        self._hit_remember.clear()
+        self._crit_writes = 0
+        self._crit_remember.clear()
         if self.game:
             try:
                 self.game.close()
@@ -266,6 +323,18 @@ class TrainerApp:
                 n = self.trainer.restore_stats_from_table(remember=self._immune_remember)
                 if n:
                     print(f"[exit] 已还原 {n} 个单位的 防御/护甲")
+                n_ap = self.trainer.restore_maxap(remember=self._maxap_remember)
+                if n_ap:
+                    print(f"[exit] 已还原 {n_ap} 个单位的最大行动力")
+                n_atk = self.trainer.restore_attack(remember=self._atk_remember)
+                if n_atk:
+                    print(f"[exit] 已还原 {n_atk} 个单位的攻击力")
+                n_hit = self.trainer.restore_hit(remember=self._hit_remember)
+                if n_hit:
+                    print(f"[exit] 已还原 {n_hit} 个单位的命中率")
+                n_crit = self.trainer.restore_crit(remember=self._crit_remember)
+                if n_crit:
+                    print(f"[exit] 已还原 {n_crit} 个单位的暴击率")
                 n_nc = self.trainer.restore_no_consume(self._item_lists())
                 if n_nc:
                     print(f"[exit] 已还原 {n_nc} 种道具的正常消耗")
@@ -381,6 +450,77 @@ class TrainerApp:
                 rst = tr.restore_stats_from_table(units=units, remember=self._immune_remember)
             if rst:
                 self._log(f"F1 已关闭：{rst} 个单位的 防御/护甲 已还原为正常值")
+
+        if self.var_maxap_on.get():
+            tgt_ap = self._maxap_target()
+            w_ap = tr.apply_maxap(units, self._maxap_remember, tgt_ap)
+            if w_ap:
+                self._maxap_writes += w_ap
+                for u in units:
+                    self.max_seen.setdefault(u.ud, {"hp": 0, "ap": 0, "sp": 0, "ep": 0})["ap"] = tgt_ap
+                self._log(f"最大行动力已设为 {tgt_ap}：{w_ap} 个单位")
+        else:
+            if self._maxap_writes:
+                rst_ap = tr.restore_maxap(remember=self._maxap_remember)
+                self._maxap_writes = 0
+                self._maxap_remember.clear()
+            else:
+                rst_ap = tr.restore_maxap(units=units, remember=self._maxap_remember)
+            if rst_ap:
+                for u in units:
+                    if u.ud in self.max_seen:
+                        self.max_seen[u.ud]["ap"] = 0
+                self._log(f"F7 已关闭：{rst_ap} 个单位的最大行动力已还原")
+
+        if self.var_atk_on.get():
+            atk_mode, atk_val = self._atk_params()
+            w_atk = tr.apply_attack(units, self._atk_remember, mode=atk_mode, value=atk_val)
+            if w_atk:
+                self._atk_writes += w_atk
+                desc = f"{atk_val:g} 倍" if atk_mode == "mult" else f"固定 {int(round(atk_val))}"
+                self._log(f"攻击强化已生效（{desc}）：{w_atk} 个单位")
+        else:
+            if self._atk_writes:
+                rst_atk = tr.restore_attack(remember=self._atk_remember)
+                self._atk_writes = 0
+                self._atk_remember.clear()
+            else:
+                rst_atk = tr.restore_attack(units=units, remember=self._atk_remember)
+            if rst_atk:
+                self._log(f"F8 已关闭：{rst_atk} 个单位的攻击力已还原")
+
+        if self.var_hit_on.get():
+            tgt_hit = self._hit_target()
+            w_hit = tr.apply_hit(units, self._hit_remember, tgt_hit)
+            if w_hit:
+                self._hit_writes += w_hit
+                self._log(f"命中率已设为 {tgt_hit}%：{w_hit} 个单位")
+        else:
+            if self._hit_writes:
+                rst_hit = tr.restore_hit(remember=self._hit_remember)
+                self._hit_writes = 0
+                self._hit_remember.clear()
+            else:
+                rst_hit = tr.restore_hit(units=units, remember=self._hit_remember)
+            if rst_hit:
+                self._log(f"F9 已关闭：{rst_hit} 个单位的命中率已还原")
+
+        if self.var_crit_on.get():
+            tgt_crit = self._crit_target()
+            w_crit = tr.apply_crit(units, self._crit_remember, tgt_crit)
+            if w_crit:
+                self._crit_writes += w_crit
+                self._log(f"暴击率已设为 {tgt_crit}%：{w_crit} 个单位")
+        else:
+            if self._crit_writes:
+                rst_crit = tr.restore_crit(remember=self._crit_remember)
+                self._crit_writes = 0
+                self._crit_remember.clear()
+            else:
+                rst_crit = tr.restore_crit(units=units, remember=self._crit_remember)
+            if rst_crit:
+                self._log(f"F10 已关闭：{rst_crit} 个单位的暴击率已还原")
+
         extra = "；免伤生效中" if self.var_hp.get() else ""
         self._status(f"战斗中 · 第 {rnd} 回合",
                      f"我方单位 {len(units)} 个（修改已生效{extra}）")
@@ -431,6 +571,8 @@ class TrainerApp:
                          "ap": f"{u.ap}/{max(u.maxap or 0, m['ap'])}",
                          "sp": f"{u.sp}/{max(u.maxsp or 0, m['sp'])}",
                          "ep": str(u.ep) if self.ep_max.get(key) else "—",
+                         "atk": str(tr.unit_total_atk(u)),
+                         "hc": f"{tr.unit_total_hit(u)}/{tr.unit_total_crit(u)}",
                          "state": "阵亡" if u.dead else "存活"})
         self.q.put(("units", rows))
         if self.var_cd.get():
@@ -567,13 +709,56 @@ class TrainerApp:
             pass
         return 0
 
+    def _on_atk_mode_changed(self, _evt=None):
+        mode = self.var_atk_mode.get()
+        cur = str(self.var_atk_val.get()).strip()
+        if mode == "固定攻击" and cur in ("", "5"):
+            self.var_atk_val.set("500")
+        elif mode == "攻击倍数" and cur in ("", "500"):
+            self.var_atk_val.set("5")
+
+    def _maxap_target(self) -> int:
+        try:
+            v = int(float(str(self.var_maxap_val.get()).strip() or 30))
+        except Exception:
+            v = 30
+        return max(1, min(999, v))
+
+    def _atk_params(self) -> tuple[str, float]:
+        mode = "fixed" if self.var_atk_mode.get() == "固定攻击" else "mult"
+        try:
+            v = float(str(self.var_atk_val.get()).strip() or (500 if mode == "fixed" else 5))
+        except Exception:
+            v = 500.0 if mode == "fixed" else 5.0
+        if mode == "fixed":
+            return mode, float(max(1, min(999999, int(round(v)))))
+        return mode, max(0.1, min(1000.0, v))
+
+    def _hit_target(self) -> int:
+        try:
+            v = int(float(str(self.var_hit_val.get()).strip() or 999))
+        except Exception:
+            v = 999
+        return max(1, min(9999, v))
+
+    def _crit_target(self) -> int:
+        try:
+            v = int(float(str(self.var_crit_val.get()).strip() or 100))
+        except Exception:
+            v = 100
+        return max(1, min(999, v))
+
     def _toggle_by_hotkey(self, hk):
         mapping = {"F1": (self.var_hp, "人物无敌"),
                    "F2": (self.var_ap, "无限行动力"),
                    "F3": (self.var_ep, "技能不消耗能量"),
                    "F4": (self.var_item, "道具无限制"),
                    "F5": (self.var_cd, "技能无冷却"),
-                   "F6": (self.var_potential_on, "潜能密钥")}
+                   "F6": (self.var_potential_on, "潜能密钥"),
+                   "F7": (self.var_maxap_on, "最大行动力"),
+                   "F8": (self.var_atk_on, "攻击强化"),
+                   "F9": (self.var_hit_on, "命中率"),
+                   "F10": (self.var_crit_on, "暴击率")}
         var, name = mapping[hk]
         var.set(not var.get())
         self._log(f"热键 {hk}：{name} → {'开' if var.get() else '关'}")

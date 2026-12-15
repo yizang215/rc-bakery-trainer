@@ -120,6 +120,8 @@ U_MAXAP = 0x2C
 U_MAXSP = 0x30
 U_ATK = 0x40
 U_DEF = 0x44
+U_HIT = 0x48
+U_CRIT = 0x50
 U_HP = 0x80
 U_AP = 0x84
 U_SP = 0x88
@@ -165,6 +167,23 @@ CH_UNITID = 0x10
 # ------------------------------------------------ RCGame.UnitBattle 字段偏移
 B_UNITDATA = 0x40
 B_ISDEAD = 0x68
+B_ROWDATA = 0x168         # TableRowUnitBattle*
+B_WEAPON_ROW = 0x178      # UnitBattle.m_tableRowWeapon (TableRowWeapon*)
+B_HERO_WEAPON = 0x1D0     # UnitHero 武器属性缓存对象 (+0x18 = 武器攻击)
+
+# ------------------------------------------------ TableRowUnitBattle / 武器偏移
+TB_MAXAP = 0x3C
+TB_ATK = 0x40
+TB_HIT = 0x70
+TB_ARMOR = 0x7C
+TB_CRIT = 0x80
+TB_DEF = 0x88
+TW_ATK = 0x30             # TableRowWeapon.atk
+TW_HIT = 0x34             # TableRowWeapon.hit
+TW_CRIT = 0x50            # TableRowWeapon.critical
+HW_ATK = 0x18             # UnitHero 武器缓存攻击
+HW_HIT = 0x1C             # UnitHero 武器缓存命中
+HW_CRIT = 0x20            # UnitHero 武器缓存暴击
 
 CHUNK = 1 << 22  # 4 MiB
 

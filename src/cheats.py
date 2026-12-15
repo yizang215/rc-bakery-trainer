@@ -27,13 +27,15 @@ import time
 
 from engine import (Game, Snapshot, MAGIC, CLS_NAME_OFF,
                     U_TABLEID, U_ISNPC, U_GROUP, U_LEVEL, U_MAXHP, U_MAXAP, U_MAXSP,
-                    U_HP, U_AP, U_SP, U_EP, U_FORCEFIELD, U_ATK, U_DEF,
+                    U_HP, U_AP, U_SP, U_EP, U_FORCEFIELD, U_ATK, U_DEF, U_HIT, U_CRIT,
                     I_ID, I_ITEMID, I_NUM, I_ROWDATA, TRI_MAXCARRY, TRI_TYPE,
                     TRI_CONSUME_TYPE,
                     PM_SAVEDATA, SD_INHERIT, INHERIT_TALENTPOINT,
                     PM_OWNED_GP, PM_COST_GP, PM_ITEM_MAX, PM_DIC_CHAR,
                     CH_COST_GENE, CH_UNITID,
-                    B_UNITDATA, B_ISDEAD)
+                    B_UNITDATA, B_ISDEAD, B_ROWDATA, B_WEAPON_ROW, B_HERO_WEAPON,
+                    TB_MAXAP, TB_ATK, TB_HIT, TB_CRIT, TB_ARMOR, TB_DEF,
+                    TW_ATK, TW_HIT, TW_CRIT, HW_ATK, HW_HIT, HW_CRIT)
 
 MGR_STATIC_OFF = 0xB8        # Il2CppClass -> static_fields
 MGR_TURN = 0x1D4
@@ -350,6 +352,169 @@ class Trainer:
                         g.write_i32(u.ud + self.U_ARMOR, a0)
                     restored += 1
         return wrote, restored
+
+    # ---- 战斗属性扩展（v1.13：最大行动力 / 攻击力与倍数 / 命中率 / 暴击率）----
+    def _unit_table_field(self, ub, off: int) -> int | None:
+        """读取 TableRowUnitBattle(ub+B_ROWDATA) 指定偏移的 int 字段，越界返回 None。"""
+        row = self.g.read_u64(ub + B_ROWDATA) if ub else 0
+        if not row:
+            return None
+        val = self.g.read_i32(row + off)
+        return val if (val is not None and abs(val) < 100000) else None
+
+    def _unit_weapon_stat(self, ub, hero_off: int, table_off: int) -> int:
+        """读取单位武器加成：UnitHero 走 +0x1D0 缓存，普通 UnitBattle 走 +0x178 表行。"""
+        if not ub:
+            return 0
+        g = self.g
+        hero_cls = self.c.get("UnitHero")
+        if hero_cls and g.read_u64(ub) == hero_cls:
+            hw = g.read_u64(ub + B_HERO_WEAPON)
+            val = g.read_i32(hw + hero_off) if hw else None
+        else:
+            wr = g.read_u64(ub + B_WEAPON_ROW)
+            val = g.read_i32(wr + table_off) if wr else None
+        return val if (val is not None and abs(val) < 100000) else 0
+
+    def unit_weapon_atk(self, ub) -> int:
+        return self._unit_weapon_stat(ub, HW_ATK, TW_ATK)
+
+    def unit_weapon_hit(self, ub) -> int:
+        return self._unit_weapon_stat(ub, HW_HIT, TW_HIT)
+
+    def unit_weapon_crit(self, ub) -> int:
+        return self._unit_weapon_stat(ub, HW_CRIT, TW_CRIT)
+
+    def unit_total_atk(self, u: Unit) -> int:
+        return (self.g.read_i32(u.ud + U_ATK) or 0) + self.unit_weapon_atk(u.ub)
+
+    def unit_total_hit(self, u: Unit) -> int:
+        return (self.g.read_i32(u.ud + U_HIT) or 0) + self.unit_weapon_hit(u.ub)
+
+    def unit_total_crit(self, u: Unit) -> int:
+        return (self.g.read_i32(u.ud + U_CRIT) or 0) + self.unit_weapon_crit(u.ub)
+
+    def _restore_unit_field(self, units, remember: dict | None, ud_off: int, tb_off: int,
+                            on_restored=None) -> int:
+        """把单位的某个 UnitData 字段按 remember 或游戏表数据还原。"""
+        g = self.g
+        if units is None:
+            _mgr, _ccg, groups = self.units()
+            targets = [u for arr in groups.values() for u in arr]
+        else:
+            targets = list(units)
+        fixed = 0
+        for u in targets:
+            if not u:
+                continue
+            cur = g.read_i32(u.ud + ud_off)
+            if cur is None:
+                continue
+            if remember is not None and u.ud in remember:
+                orig = remember.pop(u.ud)
+            else:
+                orig = self._unit_table_field(u.ub, tb_off)
+            if orig is None or cur == orig:
+                continue
+            if g.write_i32(u.ud + ud_off, orig):
+                fixed += 1
+                if on_restored is not None:
+                    on_restored(u, orig)
+        return fixed
+
+    def apply_maxap(self, units, remember: dict, target_maxap: int) -> int:
+        """设置我方单位 UnitData.MaxAp，并同步调整当前 AP 以立即生效。"""
+        g = self.g
+        target = max(1, min(999, int(target_maxap)))
+        wrote = 0
+        for u in units:
+            if not u or u.group != self.PLAYER_GROUP:
+                continue
+            cur = g.read_i32(u.ud + U_MAXAP)
+            if cur is None:
+                continue
+            if u.ud not in remember:
+                remember[u.ud] = cur
+            if cur != target:
+                if g.write_i32(u.ud + U_MAXAP, target):
+                    wrote += 1
+                    u.maxap = target
+                    cur_ap = g.read_i32(u.ud + U_AP)
+                    if cur_ap is not None and ((target > cur and cur_ap < target) or cur_ap > target):
+                        if self.write_field(u.ud, U_AP, target, target):
+                            u.ap = target
+        return wrote
+
+    def restore_maxap(self, units=None, remember: dict | None = None) -> int:
+        """还原我方单位 MaxAp（调回后若当前 AP 超出上限则夹回）。"""
+        def _clamp_ap(u: Unit, orig: int):
+            u.maxap = orig
+            cur_ap = self.g.read_i32(u.ud + U_AP)
+            if cur_ap is not None and cur_ap > orig:
+                if self.write_field(u.ud, U_AP, orig, orig):
+                    u.ap = orig
+        return self._restore_unit_field(units, remember, U_MAXAP, TB_MAXAP, on_restored=_clamp_ap)
+
+    def apply_attack(self, units, remember: dict, mode: str = "mult", value: float = 5.0) -> int:
+        """修改我方单位 UnitData.Atk：mode='mult' 为攻击倍数，'fixed' 为固定总攻击。"""
+        g = self.g
+        wrote = 0
+        for u in units:
+            if not u or u.group != self.PLAYER_GROUP:
+                continue
+            cur = g.read_i32(u.ud + U_ATK)
+            if cur is None:
+                continue
+            if u.ud not in remember:
+                remember[u.ud] = cur
+            orig_atk = remember[u.ud]
+            watk = self.unit_weapon_atk(u.ub)
+            if mode == "mult":
+                mult = max(0.1, min(1000.0, float(value)))
+                base_total = max(0, orig_atk + watk)
+                if base_total == 0:
+                    continue
+                want = max(0, orig_atk + int(round(base_total * (mult - 1.0))))
+            else:
+                fixed = max(1, min(999999, int(round(float(value)))))
+                want = max(0, fixed - watk)
+            if cur != want and g.write_i32(u.ud + U_ATK, want):
+                wrote += 1
+        return wrote
+
+    def restore_attack(self, units=None, remember: dict | None = None) -> int:
+        return self._restore_unit_field(units, remember, U_ATK, TB_ATK)
+
+    def _apply_combat_pct(self, units, remember: dict, ud_off: int, weapon_fn, target: int,
+                          min_v: int, max_v: int) -> int:
+        """把 Hit / Critical 补到指定总百分比（扣除武器自带部分写入 UnitData）。"""
+        g = self.g
+        tgt = max(min_v, min(max_v, int(target)))
+        wrote = 0
+        for u in units:
+            if not u or u.group != self.PLAYER_GROUP:
+                continue
+            cur = g.read_i32(u.ud + ud_off)
+            if cur is None:
+                continue
+            if u.ud not in remember:
+                remember[u.ud] = cur
+            want = max(0, tgt - weapon_fn(u.ub))
+            if cur != want and g.write_i32(u.ud + ud_off, want):
+                wrote += 1
+        return wrote
+
+    def apply_hit(self, units, remember: dict, target_hit: int = 999) -> int:
+        return self._apply_combat_pct(units, remember, U_HIT, self.unit_weapon_hit, target_hit, 1, 9999)
+
+    def restore_hit(self, units=None, remember: dict | None = None) -> int:
+        return self._restore_unit_field(units, remember, U_HIT, TB_HIT)
+
+    def apply_crit(self, units, remember: dict, target_crit: int = 100) -> int:
+        return self._apply_combat_pct(units, remember, U_CRIT, self.unit_weapon_crit, target_crit, 1, 999)
+
+    def restore_crit(self, units=None, remember: dict | None = None) -> int:
+        return self._restore_unit_field(units, remember, U_CRIT, TB_CRIT)
 
     # ------------------------------------------------------------ 写入
     def _probe_magic(self, u: Unit):

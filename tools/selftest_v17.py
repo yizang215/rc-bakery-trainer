@@ -23,7 +23,11 @@ from cheats import Trainer, Unit                               # noqa: E402
 from engine import (I_ITEMID, I_NUM, I_ROWDATA, TRI_MAXCARRY, TRI_TYPE,  # noqa: E402
                     TRI_CONSUME_TYPE, PM_ITEM_MAX, PM_SAVEDATA, SD_INHERIT,
                     INHERIT_TALENTPOINT, PM_DIC_CHAR, CH_COST_GENE, CH_UNITID,
-                    U_DEF, classes_look_complete, MIN_CLASSES, REQUIRED_CLASSES)
+                    U_DEF, U_MAXAP, U_AP, U_ATK, U_HIT, U_CRIT,
+                    B_ROWDATA, B_WEAPON_ROW, B_HERO_WEAPON,
+                    TB_MAXAP, TB_ATK, TB_HIT, TB_CRIT,
+                    TW_ATK, TW_HIT, TW_CRIT, HW_ATK, HW_HIT, HW_CRIT,
+                    classes_look_complete, MIN_CLASSES, REQUIRED_CLASSES)
 
 MGR_STATIC_OFF = 0xB8      # Il2CppClass -> static_fields（与 cheats.MGR_STATIC_OFF 一致）
 
@@ -337,6 +341,117 @@ def main():
     ok &= check("重启后 remember 为空仍能清理残留 2 -> 0",
                 r_nc2 == 1 and g.read_i32(nc_mine + 0x100 + TRI_CONSUME_TYPE) == 0
                 and g.read_i32(nc_nat + 0x100 + TRI_CONSUME_TYPE) == 1)
+
+    print("8) 最大行动力 / 攻击强化 / 命中率 / 暴击率（含英雄/普通单位/敌方隔离/残留还原）")
+    hero_cls, ub_cls = 0x220000, 0x230000
+    tr.c["UnitHero"] = hero_cls
+    tr.c["UnitBattle"] = ub_cls
+
+    def make_combat_unit(base, grp, is_hero, maxap, atk, hit, crit, watk, whit, wcrit):
+        u = Unit()
+        u.ub, u.ud, u.group = base, base + 0x100, grp
+        u.maxap, u.ap = maxap, maxap
+        put_u64(g, u.ub, hero_cls if is_hero else ub_cls)
+        tb = base + 0x200
+        put_u64(g, u.ub + B_ROWDATA, tb)
+        put_i32(g, tb + TB_MAXAP, maxap)
+        put_i32(g, tb + TB_ATK, atk)
+        put_i32(g, tb + TB_HIT, hit)
+        put_i32(g, tb + TB_CRIT, crit)
+        put_i32(g, u.ud + U_MAXAP, maxap)
+        put_i32(g, u.ud + U_AP, maxap)
+        put_i32(g, u.ud + U_ATK, atk)
+        put_i32(g, u.ud + U_HIT, hit)
+        put_i32(g, u.ud + U_CRIT, crit)
+        if watk or whit or wcrit:
+            wp = base + 0x300
+            if is_hero:
+                put_u64(g, u.ub + B_HERO_WEAPON, wp)
+                put_i32(g, wp + HW_ATK, watk)
+                put_i32(g, wp + HW_HIT, whit)
+                put_i32(g, wp + HW_CRIT, wcrit)
+            else:
+                put_u64(g, u.ub + B_WEAPON_ROW, wp)
+                put_i32(g, wp + TW_ATK, watk)
+                put_i32(g, wp + TW_HIT, whit)
+                put_i32(g, wp + TW_CRIT, wcrit)
+        return u
+
+    u_hero = make_combat_unit(0xA00000, Trainer.PLAYER_GROUP, True, 10, 0, 25, 0, 60, 70, 10)
+    u_npc = make_combat_unit(0xA10000, Trainer.PLAYER_GROUP, False, 10, 0, 48, 0, 18, 20, 5)
+    u_zero = make_combat_unit(0xA20000, Trainer.PLAYER_GROUP, False, 10, 0, 0, 0, 0, 0, 0)
+    u_enemy = make_combat_unit(0xA30000, 1, False, 8, 5, 60, 10, 20, 50, 10)
+    all_u = [u_hero, u_npc, u_zero, u_enemy]
+
+    # 最大行动力：10 -> 30 -> 20，再还原
+    rem_ap = {}
+    ok &= check("MaxAp 10 -> 30 仅改 3 个我方单位",
+                tr.apply_maxap(all_u, rem_ap, 30) == 3
+                and g.read_i32(u_hero.ud + U_MAXAP) == 30
+                and g.read_i32(u_hero.ud + U_AP) == 30
+                and g.read_i32(u_enemy.ud + U_MAXAP) == 8)
+    ok &= check("MaxAp 30 -> 20 时同步夹回 AP=20",
+                tr.apply_maxap(all_u, rem_ap, 20) == 3
+                and g.read_i32(u_hero.ud + U_MAXAP) == 20
+                and g.read_i32(u_hero.ud + U_AP) == 20)
+    ok &= check("restore_maxap 还原为 10 且夹回 AP=10",
+                tr.restore_maxap(units=all_u, remember=rem_ap) == 3
+                and g.read_i32(u_hero.ud + U_MAXAP) == 10
+                and g.read_i32(u_hero.ud + U_AP) == 10)
+    put_i32(g, u_npc.ud + U_MAXAP, 30); put_i32(g, u_npc.ud + U_AP, 30)
+    ok &= check("无记忆时按表行 TB_MAXAP 还原残留 MaxAp",
+                tr.restore_maxap(units=all_u, remember={}) == 1
+                and g.read_i32(u_npc.ud + U_MAXAP) == 10
+                and g.read_i32(u_npc.ud + U_AP) == 10)
+
+    # 攻击强化：5 倍 -> 固定 500 -> 还原
+    rem_atk = {}
+    ok &= check("攻击 5 倍：英雄 60*5=300、NPC 18*5=90、0攻跳过、敌方不动",
+                tr.apply_attack(all_u, rem_atk, mode="mult", value=5.0) == 2
+                and tr.unit_total_atk(u_hero) == 300
+                and tr.unit_total_atk(u_npc) == 90
+                and g.read_i32(u_zero.ud + U_ATK) == 0
+                and g.read_i32(u_enemy.ud + U_ATK) == 5)
+    ok &= check("固定攻击 500：英雄 ud=440(总500)、NPC ud=482(总500)",
+                tr.apply_attack(all_u, rem_atk, mode="fixed", value=500) == 3
+                and g.read_i32(u_hero.ud + U_ATK) == 440
+                and g.read_i32(u_npc.ud + U_ATK) == 482
+                and tr.unit_total_atk(u_zero) == 500
+                and g.read_i32(u_enemy.ud + U_ATK) == 5)
+    ok &= check("restore_attack 还原全部为 0，敌人仍为 5",
+                tr.restore_attack(units=all_u, remember=rem_atk) == 3
+                and g.read_i32(u_hero.ud + U_ATK) == 0
+                and g.read_i32(u_npc.ud + U_ATK) == 0
+                and g.read_i32(u_zero.ud + U_ATK) == 0
+                and g.read_i32(u_enemy.ud + U_ATK) == 5)
+
+    # 命中率 & 暴击率
+    rem_hit, rem_crit = {}, {}
+    ok &= check("命中率 999%：英雄 ud=929(总999)、NPC ud=979(总999)、敌方不动",
+                tr.apply_hit(all_u, rem_hit, 999) == 3
+                and g.read_i32(u_hero.ud + U_HIT) == 929
+                and tr.unit_total_hit(u_hero) == 999
+                and g.read_i32(u_npc.ud + U_HIT) == 979
+                and tr.unit_total_hit(u_npc) == 999
+                and g.read_i32(u_enemy.ud + U_HIT) == 60)
+    ok &= check("restore_hit 还原为 25/48/0",
+                tr.restore_hit(units=all_u, remember=rem_hit) == 3
+                and g.read_i32(u_hero.ud + U_HIT) == 25
+                and g.read_i32(u_npc.ud + U_HIT) == 48
+                and g.read_i32(u_zero.ud + U_HIT) == 0)
+
+    ok &= check("暴击率 100%：英雄 ud=90(总100)、NPC ud=95(总100)、敌方不动",
+                tr.apply_crit(all_u, rem_crit, 100) == 3
+                and g.read_i32(u_hero.ud + U_CRIT) == 90
+                and tr.unit_total_crit(u_hero) == 100
+                and g.read_i32(u_npc.ud + U_CRIT) == 95
+                and tr.unit_total_crit(u_npc) == 100
+                and g.read_i32(u_enemy.ud + U_CRIT) == 10)
+    ok &= check("restore_crit 还原为 0/0/0",
+                tr.restore_crit(units=all_u, remember=rem_crit) == 3
+                and g.read_i32(u_hero.ud + U_CRIT) == 0
+                and g.read_i32(u_npc.ud + U_CRIT) == 0
+                and g.read_i32(u_zero.ud + U_CRIT) == 0)
 
     print("\n结果:", "全部通过" if ok else "存在失败项")
     return 0 if ok else 1
